@@ -1,0 +1,7 @@
+[
+  {"name": "amplio", "description": "Directivo con acceso a casi todo", "user_object_id": "00000000-0000-0000-0000-000000000001", "upn": "test.amplio@contoso.com"},
+  {"name": "comercial", "description": "Solo sitio Comercial y recurso compartido comercial", "user_object_id": "00000000-0000-0000-0000-000000000002", "upn": "test.comercial@contoso.com"},
+  {"name": "proyectos", "description": "Miembro de un grupo de proyecto con carpeta con permisos únicos", "user_object_id": "00000000-0000-0000-0000-000000000003", "upn": "test.proyectos@contoso.com"},
+  {"name": "denegado", "description": "Afectado por una entrada DENY en Azure Files", "user_object_id": "00000000-0000-0000-0000-000000000004", "upn": "test.denegado@contoso.com"},
+  {"name": "minimo", "description": "Empleado sin grupos especiales: solo contenido de toda la organización", "user_object_id": "00000000-0000-0000-0000-000000000005", "upn": "test.minimo@contoso.com"}
+]
