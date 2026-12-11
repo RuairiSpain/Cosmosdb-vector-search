@@ -49,6 +49,12 @@ param fileShares string = ''
 @description('Optional: object ID of a human operator to grant data-plane access for local runs.')
 param operatorPrincipalId string = ''
 
+@description('Create scheduled incremental ingestion jobs (permission freshness, H8). Enable after the first full load.')
+param enableIncrementalSchedule bool = false
+@description('Cron for incremental ingestion. The replica timeout is kept below the interval so runs never overlap.')
+param incrementalCron string = '*/15 * * * *'
+param incrementalTimeoutSeconds int = 840
+
 var suffix = toLower(uniqueString(resourceGroup().id, prefix))
 var names = {
   identity: '${prefix}-id-${suffix}'
@@ -61,6 +67,11 @@ var names = {
   openai: '${prefix}-aoai-${suffix}'
   acaEnv: '${prefix}-cae-${suffix}'
 }
+
+// Cost Management split (test plan section 10): bench-engine = cosmos | search | shared
+var tagShared = { 'bench-engine': 'shared' }
+var tagCosmos = { 'bench-engine': 'cosmos' }
+var tagSearch = { 'bench-engine': 'search' }
 
 // Built-in role definition IDs
 var roles = {
@@ -76,11 +87,13 @@ var cosmosDataContributorRoleId = '00000000-0000-0000-0000-000000000002'
 resource uami 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: names.identity
   location: location
+  tags: tagShared
 }
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: names.logs
   location: location
+  tags: tagShared
   properties: {
     sku: { name: 'PerGB2018' }
     retentionInDays: 30
@@ -90,6 +103,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
   name: names.appInsights
   location: location
+  tags: tagShared
   kind: 'web'
   properties: {
     Application_Type: 'web'
@@ -101,6 +115,7 @@ resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   name: names.registry
   location: location
+  tags: tagShared
   sku: { name: 'Basic' }
   properties: { adminUserEnabled: false }
 }
@@ -118,6 +133,7 @@ resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: names.storage
   location: location
+  tags: tagShared
   sku: { name: 'Standard_LRS' }
   kind: 'StorageV2'
   properties: {
@@ -151,6 +167,7 @@ resource blobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
 resource openai 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
   name: names.openai
   location: location
+  tags: tagShared
   kind: 'OpenAI'
   sku: { name: 'S0' }
   properties: {
@@ -204,9 +221,10 @@ resource openAiUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 // ---------------------------------------------------------------- Cosmos DB (NoSQL) with vector + full-text search
-resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-12-01-preview' = {
+resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2025-10-15' = {
   name: names.cosmos
   location: location
+  tags: tagCosmos
   kind: 'GlobalDocumentDB'
   properties: {
     databaseAccountOfferType: 'Standard'
@@ -226,7 +244,7 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-12-01-preview' = {
   }
 }
 
-resource cosmosDb 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-12-01-preview' = {
+resource cosmosDb 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2025-10-15' = {
   parent: cosmos
   name: 'searchbench'
   properties: {
@@ -240,7 +258,7 @@ var cosmosContainers = [
   { name: 'chunks_qflat', indexType: 'quantizedFlat' }
 ]
 
-resource chunkContainers 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-12-01-preview' = [for c in cosmosContainers: {
+resource chunkContainers 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2025-10-15' = [for c in cosmosContainers: {
   parent: cosmosDb
   name: c.name
   properties: {
@@ -296,7 +314,7 @@ resource chunkContainers 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   }
 }]
 
-resource cosmosDataContributor 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-12-01-preview' = {
+resource cosmosDataContributor 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2025-10-15' = {
   parent: cosmos
   name: guid(cosmos.id, uami.id, cosmosDataContributorRoleId)
   properties: {
@@ -306,7 +324,7 @@ resource cosmosDataContributor 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAss
   }
 }
 
-resource cosmosOperator 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-12-01-preview' = if (!empty(operatorPrincipalId)) {
+resource cosmosOperator 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2025-10-15' = if (!empty(operatorPrincipalId)) {
   parent: cosmos
   name: guid(cosmos.id, operatorPrincipalId, cosmosDataContributorRoleId)
   properties: {
@@ -320,6 +338,7 @@ resource cosmosOperator 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignment
 resource search 'Microsoft.Search/searchServices@2024-06-01-preview' = {
   name: names.search
   location: location
+  tags: tagSearch
   sku: { name: searchSku }
   identity: { type: 'SystemAssigned' }
   properties: {
@@ -368,6 +387,7 @@ module filesAccess 'modules/files-rbac.bicep' = if (!empty(filesStorageAccountNa
 resource acaEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: names.acaEnv
   location: location
+  tags: tagShared
   properties: {
     appLogsConfiguration: {
       destination: 'log-analytics'
@@ -401,16 +421,21 @@ var commonEnv = [
   { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
 ]
 
-var jobs = [
+var manualJobs = [
   { name: 'ingest-sharepoint', args: [ 'ingest', '--source', 'sharepoint' ], cpu: '2.0', memory: '4Gi', timeout: 86400 }
   { name: 'ingest-files', args: [ 'ingest', '--source', 'azurefiles' ], cpu: '2.0', memory: '4Gi', timeout: 86400 }
   { name: 'evaluate', args: [ 'evaluate', '--queries', '/data/queries.jsonl' ], cpu: '1.0', memory: '2Gi', timeout: 14400 }
   { name: 'loadtest', args: [ 'loadtest', '--per-day', '2000' ], cpu: '1.0', memory: '2Gi', timeout: 14400 }
 ]
+var scheduledJobs = enableIncrementalSchedule ? [
+  { name: 'incr-sharepoint', args: [ 'ingest', '--source', 'sharepoint', '--incremental' ], cpu: '1.0', memory: '2Gi', timeout: incrementalTimeoutSeconds }
+  { name: 'incr-files', args: [ 'ingest', '--source', 'azurefiles', '--incremental' ], cpu: '1.0', memory: '2Gi', timeout: incrementalTimeoutSeconds }
+] : []
 
-resource caJobs 'Microsoft.App/jobs@2024-03-01' = [for j in jobs: {
+resource caJobs 'Microsoft.App/jobs@2024-03-01' = [for j in manualJobs: {
   name: '${prefix}-${j.name}'
   location: location
+  tags: tagShared
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: { '${uami.id}': {} }
@@ -424,6 +449,53 @@ resource caJobs 'Microsoft.App/jobs@2024-03-01' = [for j in jobs: {
       replicaTimeout: j.timeout
       replicaRetryLimit: 1
       manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: [
+        {
+          server: registry.properties.loginServer
+          identity: uami.id
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'searchbench'
+          image: containerImage
+          args: j.args
+          env: commonEnv
+          resources: {
+            cpu: json(j.cpu)
+            memory: j.memory
+          }
+        }
+      ]
+    }
+  }
+}]
+
+// Incremental ingestion for permission freshness (H8 / T-SEC-6). No client retry: a failed run is
+// picked up by the next one because the delta link only advances when every change was processed.
+resource scheduledIngest 'Microsoft.App/jobs@2024-03-01' = [for j in scheduledJobs: {
+  name: '${prefix}-${j.name}'
+  location: location
+  tags: tagShared
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${uami.id}': {} }
+  }
+  dependsOn: [ acrPull ]
+  properties: {
+    environmentId: acaEnv.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      triggerType: 'Schedule'
+      replicaTimeout: j.timeout
+      replicaRetryLimit: 0
+      scheduleTriggerConfig: {
+        cronExpression: incrementalCron
         parallelism: 1
         replicaCompletionCount: 1
       }

@@ -47,8 +47,18 @@ def _docx(data: bytes) -> tuple[str, list[Block]]:
                                 heading=heading, text=text))
         buf.clear()
 
-    for child in doc.element.body.iterchildren():
-        tag = child.tag.rsplit("}", 1)[-1]
+    def body_elements(parent):
+        # Content controls (w:sdt, e.g. templates and tables of contents) wrap paragraphs and tables.
+        for child in parent.iterchildren():
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "sdt":
+                for sub in child.iterchildren():
+                    if sub.tag.rsplit("}", 1)[-1] == "sdtContent":
+                        yield from body_elements(sub)
+            else:
+                yield tag, child
+
+    for tag, child in body_elements(doc.element.body):
         if tag == "p":
             para = Paragraph(child, doc)
             text = para.text.strip()
@@ -76,6 +86,12 @@ def _docx(data: bytes) -> tuple[str, list[Block]]:
 
 
 # ------------------------------------------------------------------ PowerPoint
+try:
+    from pptx.shapes.group import GroupShape
+except ImportError:  # pragma: no cover
+    GroupShape = ()
+
+
 def _shape_text(shape) -> Iterable[str]:
     if getattr(shape, "has_text_frame", False) and shape.has_text_frame:
         t = shape.text_frame.text.strip()
@@ -86,7 +102,7 @@ def _shape_text(shape) -> Iterable[str]:
             cells = [c.text.strip() for c in row.cells if c.text.strip()]
             if cells:
                 yield " | ".join(cells)
-    if shape.shape_type == 6:  # MSO_SHAPE_TYPE.GROUP
+    if isinstance(shape, GroupShape):
         for sub in shape.shapes:
             yield from _shape_text(sub)
 

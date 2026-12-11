@@ -1,6 +1,6 @@
 [project]
 name = "searchbench"
-version = "0.1.0"
+version = "0.2.0"
 description = "Relevance and cost benchmark: Cosmos DB vs Azure AI Search over permission-trimmed Spanish Office files"
 requires-python = ">=3.11"
 dynamic = ["dependencies"]

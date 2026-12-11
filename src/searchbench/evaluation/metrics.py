@@ -72,9 +72,34 @@ def paired_bootstrap(a: list[float], b: list[float], n: int = 2000, seed: int = 
     return sum(diffs) / len(diffs), means[int(0.025 * n)], means[int(0.975 * n)]
 
 
-def cohen_kappa(a: list[int], b: list[int]) -> float:
-    labels = sorted(set(a) | set(b))
+def cohen_kappa(a: list[int], b: list[int]) -> float | None:
+    """Unweighted Cohen's kappa (the plan's calibration gate)."""
     n = len(a)
+    if n == 0:
+        return None
+    labels = sorted(set(a) | set(b))
     po = sum(1 for x, y in zip(a, b) if x == y) / n
     pe = sum((a.count(l) / n) * (b.count(l) / n) for l in labels)
     return 1.0 if pe == 1 else (po - pe) / (1 - pe)
+
+
+def weighted_kappa(a: list[int], b: list[int], levels: int = 4) -> float | None:
+    """Quadratic-weighted kappa: for ordinal 0-3 grades a 3-vs-2 disagreement costs less than 3-vs-0."""
+    n = len(a)
+    if n == 0:
+        return None
+    w = lambda i, j: (i - j) ** 2 / (levels - 1) ** 2
+    pa = [a.count(i) / n for i in range(levels)]
+    pb = [b.count(i) / n for i in range(levels)]
+    obs = sum(w(x, y) for x, y in zip(a, b)) / n
+    exp = sum(w(i, j) * pa[i] * pb[j] for i in range(levels) for j in range(levels))
+    return 1.0 if exp == 0 else 1 - obs / exp
+
+
+def percentile(values: list[float], q: float) -> float | None:
+    """Nearest-rank percentile (q in 0..100)."""
+    if not values:
+        return None
+    xs = sorted(values)
+    rank = max(1, math.ceil(q / 100 * len(xs)))
+    return xs[rank - 1]

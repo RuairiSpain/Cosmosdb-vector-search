@@ -46,3 +46,24 @@ def test_long_section_is_split():
     chunks = chunk_document(doc_id="d", source="azurefiles", name="x.docx", path="/x", url="u", modified="",
                             title="T", blocks=[Block("sección: A", "A", long)], acl=Acl(), kind="docx", max_tokens=200)
     assert len(chunks) > 3
+
+
+def test_oversized_sentence_keeps_document_order():
+    from searchbench.chunking import _split_long
+    giant = "tabla " * 600
+    out = _split_long("Primera frase. " + giant + ". Última frase.", 100, 0)
+    assert out[0].startswith("Primera frase") and out[-1].endswith("Última frase.")
+
+
+def test_docx_content_control_text_is_extracted():
+    from docx import Document
+    from docx.oxml import OxmlElement
+    d = Document()
+    p = d.add_paragraph("Texto dentro de un control de contenido")
+    sdt, content = OxmlElement("w:sdt"), OxmlElement("w:sdtContent")
+    p._p.addprevious(sdt)
+    content.append(p._p)
+    sdt.append(content)
+    buf = io.BytesIO(); d.save(buf)
+    _, blocks = extract("docx", buf.getvalue())
+    assert "control de contenido" in blocks[0].text

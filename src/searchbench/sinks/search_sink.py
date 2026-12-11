@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import logging
 
-from ..config import ORG_ALL, Settings
+from ..config import Settings
 from ..http import call
-from ..models import Chunk
+from ..models import Acl, Chunk
 
 log = logging.getLogger(__name__)
 SEARCH_SCOPE = "https://search.azure.com/.default"
@@ -30,7 +30,7 @@ def _compression(variant: str) -> list[dict]:
 
 def index_definition(name: str, variant: str, dims: int, native_acl: bool) -> dict:
     fields = [
-        {"name": "id", "type": "Edm.String", "key": True, "filterable": True},
+        {"name": "id", "type": "Edm.String", "key": True, "filterable": True, "sortable": True},
         {"name": "doc_id", "type": "Edm.String", "filterable": True},
         {"name": "source", "type": "Edm.String", "filterable": True, "facetable": True},
         {"name": "title", "type": "Edm.String", "searchable": True, "analyzer": ANALYZER},
@@ -76,16 +76,26 @@ def index_definition(name: str, variant: str, dims: int, native_acl: bool) -> di
     return index
 
 
-def native_acl_fields(c: Chunk) -> dict:
+def native_acl_fields(acl: Acl) -> dict:
     """Native permission filters are allow-only. Deny entries and org-wide grants cannot be expressed,
-    so such documents get an empty allow list in native mode (fail closed) and are flagged."""
-    expressible = not c.acl.deny and ORG_ALL not in c.acl.allow
-    users = [p[2:] for p in c.acl.allow if p.startswith("u:")] if expressible else []
-    groups = [p[2:] for p in c.acl.allow if p.startswith("g:")] if expressible else []
+    so such documents get an empty allow list in native mode (fail closed). The ingestion manifest
+    records ``native_expressible`` per document so the arm's coverage is reported, not hidden."""
+    expressible = acl.native_expressible
+    users = sorted(p[2:] for p in acl.allow if p.startswith("u:")) if expressible else []
+    groups = sorted(p[2:] for p in acl.allow if p.startswith("g:")) if expressible else []
     return {"user_ids": users, "group_ids": groups}
 
 
+def acl_fields(acl: Acl, native: bool) -> dict:
+    out = {"acl_allow": sorted(acl.allow), "acl_deny": sorted(acl.deny)}
+    if native:
+        out.update(native_acl_fields(acl))
+    return out
+
+
 class SearchSink:
+    name = "search"
+
     def __init__(self, settings: Settings):
         self.s = settings
         self.base = settings.search_endpoint.rstrip("/")
@@ -99,25 +109,54 @@ class SearchSink:
                  headers={"Prefer": "return=minimal"})
             log.info("index ready: %s", name)
 
+    def _url(self, name: str, op: str) -> str:
+        return f"{self.base}/indexes('{name}')/docs/{op}"
+
+    def _existing(self, name: str, doc_id: str) -> list[str]:
+        ids, skip = [], 0
+        while True:
+            found = call("POST", self._url(name, "search.post.search"), SEARCH_SCOPE, params=self.params,
+                         json={"search": "*", "filter": f"doc_id eq '{doc_id}'", "select": "id",
+                               "top": 1000, "skip": skip, "orderby": "id"})
+            page = [d["id"] for d in found.get("value", [])]
+            ids += page
+            if len(page) < 1000:
+                return ids
+            skip += 1000
+
+    def _push(self, name: str, actions: list[dict]) -> None:
+        for i in range(0, len(actions), 200):
+            res = call("POST", self._url(name, "search.index"), SEARCH_SCOPE,
+                       params=self.params, json={"value": actions[i:i + 200]})
+            failed = [r for r in res.get("value", []) if not r.get("status")]
+            if failed:
+                raise RuntimeError(f"{len(failed)} documents failed in {name}: {failed[:3]}")
+
     def replace_document(self, doc_id: str, chunks: list[Chunk]) -> None:
         keep = {c.id for c in chunks}
         for name in self.indexes:
-            found = call("POST", f"{self.base}/indexes('{name}')/docs/search.post.search", SEARCH_SCOPE,
-                         params=self.params,
-                         json={"search": "*", "filter": f"doc_id eq '{doc_id}'", "select": "id", "top": 1000})
-            actions = [{"@search.action": "delete", "id": d["id"]}
-                       for d in found.get("value", []) if d["id"] not in keep]
+            actions = [{"@search.action": "delete", "id": i} for i in self._existing(name, doc_id) if i not in keep]
             for c in chunks:
-                doc = {"@search.action": "mergeOrUpload", "id": c.id, "doc_id": c.doc_id, "source": c.source,
-                       "title": c.title, "locator": c.locator, "path": c.path, "url": c.url, "text": c.text,
-                       "modified": c.modified, "acl_allow": sorted(c.acl.allow), "acl_deny": sorted(c.acl.deny),
-                       "vector": c.vector}
-                if self.s.search_native_acl:
-                    doc.update(native_acl_fields(c))
-                actions.append(doc)
-            for i in range(0, len(actions), 200):
-                res = call("POST", f"{self.base}/indexes('{name}')/docs/search.index", SEARCH_SCOPE,
-                           params=self.params, json={"value": actions[i:i + 200]})
-                failed = [r for r in res.get("value", []) if not r.get("status")]
-                if failed:
-                    raise RuntimeError(f"{len(failed)} documents failed in {name}: {failed[:3]}")
+                actions.append({"@search.action": "mergeOrUpload", "id": c.id, "doc_id": c.doc_id,
+                                "source": c.source, "title": c.title, "locator": c.locator, "path": c.path,
+                                "url": c.url, "text": c.text, "modified": c.modified, "vector": c.vector,
+                                **acl_fields(c.acl, self.s.search_native_acl)})
+            self._push(name, actions)
+
+    def update_acl(self, doc_id: str, acl: Acl) -> int:
+        n = 0
+        for name in self.indexes:
+            ids = self._existing(name, doc_id)
+            self._push(name, [{"@search.action": "merge", "id": i, **acl_fields(acl, self.s.search_native_acl)}
+                              for i in ids])
+            n = max(n, len(ids))
+        return n
+
+    def delete_document(self, doc_id: str) -> None:
+        for name in self.indexes:
+            self._push(name, [{"@search.action": "delete", "id": i} for i in self._existing(name, doc_id)])
+
+    def counts(self) -> dict[str, int]:
+        return {name: int(call("GET", f"{self.base}/indexes('{name}')/docs/$count", SEARCH_SCOPE,
+                               params=self.params, raw=True).text.strip().lstrip("\ufeff"))
+                for name in self.indexes}

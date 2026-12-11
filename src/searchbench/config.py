@@ -38,7 +38,25 @@ class Settings:
         default_factory=lambda: os.getenv("ORG_LINKS_GRANT_ALL", "true") == "true")
     everyone_sid_grants_all: bool = field(
         default_factory=lambda: os.getenv("EVERYONE_SID_GRANTS_ALL", "true") == "true")
+    # "Domain Users" (RID 513) is not synced to Entra by Entra Connect, so it can never be resolved
+    # through onPremisesSecurityIdentifier. Treat it as every employee instead of dropping the grant.
+    domain_users_grants_all: bool = field(
+        default_factory=lambda: os.getenv("DOMAIN_USERS_GRANTS_ALL", "true") == "true")
+    # AI Search keyword fields. Default "text" matches Cosmos DB, which scores the same text field
+    # (the chunk text already starts with the document title). "title,text" counts the title twice.
+    search_fields: str = field(default_factory=lambda: os.getenv("SEARCH_FIELDS", "text"))
+    # Where incremental ingestion keeps delta links and the previous manifest (local dir; mirrored to
+    # the runs container under state/ so scheduled jobs can resume).
+    state_dir: str = field(default_factory=lambda: os.getenv("STATE_DIR", "/tmp/searchbench-state"))
     workers: int = field(default_factory=lambda: int(os.getenv("WORKERS", "8")))
+
+    def snapshot(self) -> dict:
+        """Settings that define a run (recorded in every summary to enforce the freeze rule)."""
+        keys = ["cosmos_database", "cosmos_containers", "search_api_version", "search_index_prefix",
+                "search_variants", "search_native_acl", "search_fields", "embedding_deployment",
+                "vector_dimensions", "chunk_tokens", "chunk_overlap", "org_wide_links_grant_all",
+                "everyone_sid_grants_all", "domain_users_grants_all"]
+        return {k: getattr(self, k) for k in keys}
 
 
 ORG_ALL = "org:all"          # principal every signed-in employee carries

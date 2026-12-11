@@ -2,6 +2,9 @@
 
 Uses OAuth with backup semantics (token_intent="backup") so the job can read every file and
 its SDDL. Security descriptors are cached by permission key: most files share a few descriptors.
+
+There is no change feed for SMB shares, so every run walks the tree. The content version is the
+last-write time + size; an ACL change shows up as a new permission key, which is cheap to detect.
 """
 from __future__ import annotations
 
@@ -32,15 +35,16 @@ class AzureFilesSource:
         self.sids = SidResolver(settings)
         self._acl_cache: dict[tuple[str, str], Acl] = {}
         self._lock = threading.Lock()
+        self.full_enumeration = True   # every run walks the whole share
 
-    def documents(self, extensions: set[str]) -> Iterator[SourceDoc]:
+    def documents(self, extensions: set[str], incremental: bool = False) -> Iterator[SourceDoc]:
         for share_name in self.settings.files_shares:
             share = self.service.get_share_client(share_name)
             yield from self._walk(share, "", extensions)
 
     def _walk(self, share, path: str, extensions: set[str]) -> Iterator[SourceDoc]:
         directory = share.get_directory_client(path)
-        for entry in directory.list_directories_and_files(include=["timestamps", "PermissionKey"]):
+        for entry in directory.list_directories_and_files(include=["timestamps", "PermissionKey", "Attributes"]):
             child = f"{path}/{entry['name']}" if path else entry["name"]
             if entry["is_directory"]:
                 yield from self._walk(share, child, extensions)
@@ -49,14 +53,17 @@ class AzureFilesSource:
             if ext not in extensions:
                 continue
             fc = share.get_file_client(child)
+            written = entry.get("last_write_time") or entry.get("last_modified")
             yield SourceDoc(
                 source="azurefiles",
                 doc_id=stable_id("azurefiles", self.settings.files_account, share.share_name, child),
                 name=entry["name"],
                 path=f"/{share.share_name}/{child}",
                 url=f"{self.account_url}/{share.share_name}/{child}",
-                modified=_iso(entry.get("last_modified")),
+                modified=_iso(written),
                 size=int(entry.get("size") or 0),
+                version=f"{_iso(written)}|{int(entry.get('size') or 0)}",
+                ref={"account": self.settings.files_account, "share": share.share_name, "path": child},
                 fetch=lambda f=fc: f.download_file().readall(),
                 acl_loader=lambda f=fc, s=share, k=entry.get("permission_key"): self._acl(s, f, k),
             )

@@ -1,22 +1,37 @@
 """Heading-aware chunking (Word) and slide-per-chunk (PowerPoint), shared by both engines."""
 from __future__ import annotations
 
+import logging
+import os
 import re
 from functools import lru_cache
 
-from .models import Acl, Block, Chunk
+from .models import Acl, Block, Chunk, chunk_id
 from .textnorm import normalise
 
+log = logging.getLogger(__name__)
 _SENT = re.compile(r"(?<=[\.\!\?\;:])\s+|\n+")
 
 
 @lru_cache(maxsize=1)
 def _encoder():
+    """cl100k_base is the tokenizer of text-embedding-3-*. The Docker image pre-downloads it.
+
+    A silent fallback would change chunk boundaries between runs and break the freeze rule, so the
+    approximate counter is only used when SEARCHBENCH_APPROX_TOKENS=1 (unit tests)."""
     try:
         import tiktoken
         return tiktoken.get_encoding("cl100k_base")
-    except Exception:  # pragma: no cover - fallback when tiktoken is unavailable
-        return None
+    except Exception as exc:
+        if os.getenv("SEARCHBENCH_APPROX_TOKENS") == "1":
+            log.warning("tiktoken unavailable (%s); using len/4 approximation", exc)
+            return None
+        raise RuntimeError("tiktoken cl100k_base is required (set SEARCHBENCH_APPROX_TOKENS=1 only "
+                           "for tests)") from exc
+
+
+def tokenizer_name() -> str:
+    return "cl100k_base" if _encoder() else "approx_len/4"
 
 
 def count_tokens(text: str) -> int:
@@ -30,6 +45,9 @@ def _split_long(text: str, max_tokens: int, overlap: int) -> list[str]:
     for s in sentences:
         t = count_tokens(s)
         if t > max_tokens:  # pathological sentence (e.g. a giant table row): hard wrap by words
+            if cur:  # flush what came before so the output stays in document order
+                out.append(" ".join(cur))
+                cur, cur_tokens = [], 0
             words = s.split()
             step = max(1, int(len(words) * max_tokens / t))
             for i in range(0, len(words), step):
@@ -87,6 +105,6 @@ def chunk_document(*, doc_id: str, source: str, name: str, path: str, url: str, 
         header = f"Documento: {title}" + (f" | {heading}" if heading else "")
         full = f"{header}\n{text}".strip()
         chunks.append(Chunk(
-            id=f"{doc_id}-{i:05d}", doc_id=doc_id, source=source, title=title, path=path, url=url,
+            id=chunk_id(doc_id, i), doc_id=doc_id, source=source, title=title, path=path, url=url,
             locator=locator, ordinal=i, text=full, text_norm=normalise(full), modified=modified, acl=acl))
     return chunks

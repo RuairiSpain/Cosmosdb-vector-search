@@ -2,7 +2,6 @@ from searchbench.models import Acl
 from searchbench.retrievers.aisearch import CONFIGS as A, build_body
 from searchbench.retrievers.cosmos import CONFIGS as C, build_query
 from searchbench.sinks.search_sink import index_definition, native_acl_fields
-from searchbench.models import Chunk
 
 
 def test_cosmos_hybrid_query_has_acl_and_rrf():
@@ -35,7 +34,27 @@ def test_index_definition_native_acl():
 
 
 def test_native_acl_fail_closed():
-    c = Chunk("d-00000", "d", "azurefiles", "t", "p", "u", "l", 0, "x", "x", "", Acl({"g:1"}, {"u:9"}))
-    assert native_acl_fields(c) == {"user_ids": [], "group_ids": []}
-    c.acl = Acl({"g:1", "u:2"})
-    assert native_acl_fields(c) == {"user_ids": ["2"], "group_ids": ["1"]}
+    assert native_acl_fields(Acl({"g:1"}, {"u:9"})) == {"user_ids": [], "group_ids": []}
+    assert native_acl_fields(Acl({"g:1", "org:all"})) == {"user_ids": [], "group_ids": []}
+    assert native_acl_fields(Acl({"g:1", "u:2"})) == {"user_ids": ["2"], "group_ids": ["1"]}
+
+
+def test_cosmos_empty_terms():
+    assert build_query(C["C1b"], 5, "¿de la?", [0.1], None) is None          # only stopwords
+    q, _ = build_query(C["C3"], 5, "¿de la?", [0.1], None)                  # hybrid -> vector leg
+    assert "RRF" not in q and "ORDER BY VectorDistance(c.vector, @qv)" in q
+
+
+def test_cosmos_rerank_selects_text_and_quantized_vector():
+    q, _ = build_query(C["C4"], 50, "política", [0.1], ["u:1"])
+    assert "c.text FROM c" in q
+    assert C["C2q"]["container"] == "chunks_qflat"
+
+
+def test_search_exhaustive_fields_and_registry():
+    from searchbench.retrievers import registry
+    b = build_body(A["A0"], 10, "x", [0.1], None)
+    assert b["vectorQueries"][0]["exhaustive"] is True and "search" not in b
+    assert build_body(A["A1"], 10, "x", [0.1], None)["searchFields"] == "text"
+    assert registry.VECTOR_ONLY == {"A2", "A2bq", "C2", "C2q"}
+    assert registry.engine("A3-native") == "search" and registry.is_noacl("C3-noacl")
