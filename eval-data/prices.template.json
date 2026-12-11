@@ -1,0 +1,22 @@
+{
+  "_comment": "Fill every null from the Azure pricing calculator or your agreement, for the benchmark region and currency. Nothing here is a real price.",
+  "currency": "EUR",
+  "queries_per_month": 60000,
+  "hours_per_month": 730,
+  "amortise_months": 12,
+  "cosmos": {
+    "storage_gb_month": null,
+    "serverless_per_million_ru": null,
+    "autoscale_per_100rus_hour": null,
+    "autoscale_min_max_rus": 1000
+  },
+  "search": {
+    "semantic_per_1000": null,
+    "semantic_free_queries_month": 1000,
+    "skus": {
+      "standard": {"per_unit_month": null, "partition_storage_gb": null, "partition_vector_gb": null},
+      "standard2": {"per_unit_month": null, "partition_storage_gb": null, "partition_vector_gb": null},
+      "storage_optimized_l1": {"per_unit_month": null, "partition_storage_gb": null, "partition_vector_gb": null}
+    }
+  }
+}

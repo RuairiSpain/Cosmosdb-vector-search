@@ -1,0 +1,2 @@
+# qid	item_id	grade(0-3). item_id = chunk id, or doc:<doc_id> for document-level labels.
+# Replace with real judgments produced from the pooling + labelling step.
